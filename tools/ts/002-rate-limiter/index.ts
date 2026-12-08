@@ -1,6 +1,18 @@
 const EPSILON = 1e-12;
 const CEIL_EPSILON = 1e-9;
 
+function allowanceTolerance(scale: number): number {
+  return Math.min(EPSILON, scale * 1e-9);
+}
+
+function readNow(now: () => number): number {
+  const value = now();
+  if (!Number.isFinite(value)) {
+    throw new RangeError("Clock provider now() must return a finite number");
+  }
+  return value;
+}
+
 export interface RateLimitDecision {
   /** Whether the request is allowed under the rate limit. */
   allowed: boolean;
@@ -21,8 +33,8 @@ export interface RateLimitDecision {
 export interface RateLimiter {
   /** Attempts to consume `cost` units (default `1`) for `key`. */
   consume(key: string, cost?: number): RateLimitDecision;
-  /** Inspects current quota for `key` (for a unit request) without consuming capacity. */
-  peek(key: string): RateLimitDecision;
+  /** Inspects current quota for `key` (defaults to unit request, or `min(1, limit)` when `limit < 1`) without consuming capacity. */
+  peek(key: string, cost?: number): RateLimitDecision;
   /** Removes stored state for `key`. Returns `true` if the key existed. */
   reset(key: string): boolean;
   /** Removes all tracked keys. */
@@ -111,7 +123,7 @@ function buildDecision(
   resetAt: number,
   retryAfterMs: number
 ): RateLimitDecision {
-  const normalizedRetryMs = allowed ? 0 : Math.max(0, Math.ceil(retryAfterMs - CEIL_EPSILON));
+  const normalizedRetryMs = allowed ? 0 : Math.max(1, Math.ceil(retryAfterMs - CEIL_EPSILON));
   const retryAfterSeconds = allowed ? 0 : Math.max(1, Math.ceil((normalizedRetryMs - CEIL_EPSILON) / 1000));
   const base = {
     allowed,
@@ -166,6 +178,13 @@ export function createSlidingWindowLimiter(options: SlidingWindowOptions): RateL
     } else if (bucket.head > 64 && bucket.head * 2 >= bucket.entries.length) {
       bucket.entries.splice(0, bucket.head);
       bucket.head = 0;
+      let recomputed = 0;
+      for (let i = 0; i < bucket.entries.length; i++) {
+        recomputed += bucket.entries[i].cost;
+      }
+      bucket.used = recomputed;
+    } else {
+      bucket.used = Math.max(0, bucket.used);
     }
   }
 
@@ -193,10 +212,11 @@ export function createSlidingWindowLimiter(options: SlidingWindowOptions): RateL
 
   function computeRetryAfterMs(bucket: WindowBucket, cost: number, currentNow: number): number {
     const needed = bucket.used + cost - limit;
+    const tol = allowanceTolerance(cost);
     let freed = 0;
     for (let i = bucket.head; i < bucket.entries.length; i++) {
       freed += bucket.entries[i].cost;
-      if (freed >= needed - EPSILON) {
+      if (freed >= needed - tol) {
         return Math.max(0, bucket.entries[i].ts + windowMs - currentNow);
       }
     }
@@ -207,7 +227,7 @@ export function createSlidingWindowLimiter(options: SlidingWindowOptions): RateL
     consume(key: string, cost = 1): RateLimitDecision {
       assertValidKey(key);
       assertValidCost(cost, limit);
-      const currentNow = now();
+      const currentNow = readNow(now);
 
       let bucket = buckets.get(key);
       if (bucket) {
@@ -219,7 +239,7 @@ export function createSlidingWindowLimiter(options: SlidingWindowOptions): RateL
         bucket = { entries: [], head: 0, used: 0 };
       }
 
-      if (bucket.used + cost <= limit + EPSILON) {
+      if (bucket.used + cost <= limit + allowanceTolerance(cost)) {
         const entryTs =
           bucket.entries.length > 0
             ? Math.max(bucket.entries[bucket.entries.length - 1].ts, currentNow)
@@ -230,38 +250,41 @@ export function createSlidingWindowLimiter(options: SlidingWindowOptions): RateL
         buckets.delete(key);
         buckets.set(key, bucket);
 
-        const remaining = Math.floor(Math.max(0, limit - bucket.used + EPSILON));
+        const remaining = Math.floor(Math.max(0, limit - bucket.used + allowanceTolerance(limit)));
         const resetAt = Math.ceil(entryTs + windowMs - CEIL_EPSILON);
         return buildDecision(true, limit, remaining, resetAt, 0);
       }
 
-      const remaining = Math.floor(Math.max(0, limit - bucket.used + EPSILON));
+      const remaining = Math.floor(Math.max(0, limit - bucket.used + allowanceTolerance(limit)));
       const resetAt = Math.ceil(bucket.entries[bucket.entries.length - 1].ts + windowMs - CEIL_EPSILON);
       const retryAfterMs = computeRetryAfterMs(bucket, cost, currentNow);
       return buildDecision(false, limit, remaining, resetAt, retryAfterMs);
     },
 
-    peek(key: string): RateLimitDecision {
+    peek(key: string, cost?: number): RateLimitDecision {
       assertValidKey(key);
-      const currentNow = now();
+      if (cost !== undefined) {
+        assertValidCost(cost, limit);
+      }
+      const targetCost = cost ?? Math.min(1, limit);
+      const currentNow = readNow(now);
       const bucket = buckets.get(key);
       if (!bucket) {
-        const remaining = Math.floor(limit);
-        return buildDecision(limit >= 1 - EPSILON, limit, remaining, currentNow, 0);
+        const remaining = Math.floor(Math.max(0, limit + allowanceTolerance(limit)));
+        return buildDecision(true, limit, remaining, Math.ceil(currentNow - CEIL_EPSILON), 0);
       }
 
       compactBucket(bucket, currentNow);
       if (bucket.entries.length === 0) {
         buckets.delete(key);
-        const remaining = Math.floor(limit);
-        return buildDecision(limit >= 1 - EPSILON, limit, remaining, currentNow, 0);
+        const remaining = Math.floor(Math.max(0, limit + allowanceTolerance(limit)));
+        return buildDecision(true, limit, remaining, Math.ceil(currentNow - CEIL_EPSILON), 0);
       }
 
-      const remaining = Math.floor(Math.max(0, limit - bucket.used + EPSILON));
-      const resetAt = Math.ceil(bucket.entries[bucket.entries.length - 1].ts + windowMs);
-      const unitCost = Math.min(1, limit);
-      const allowed = bucket.used + unitCost <= limit + EPSILON;
-      const retryAfterMs = allowed ? 0 : computeRetryAfterMs(bucket, unitCost, currentNow);
+      const remaining = Math.floor(Math.max(0, limit - bucket.used + allowanceTolerance(limit)));
+      const resetAt = Math.ceil(bucket.entries[bucket.entries.length - 1].ts + windowMs - CEIL_EPSILON);
+      const allowed = bucket.used + targetCost <= limit + allowanceTolerance(targetCost);
+      const retryAfterMs = allowed ? 0 : computeRetryAfterMs(bucket, targetCost, currentNow);
       return buildDecision(allowed, limit, remaining, resetAt, retryAfterMs);
     },
 
@@ -275,7 +298,7 @@ export function createSlidingWindowLimiter(options: SlidingWindowOptions): RateL
     },
 
     prune(): number {
-      return pruneAt(now());
+      return pruneAt(readNow(now));
     },
 
     get size(): number {
@@ -319,8 +342,9 @@ export function createTokenBucketLimiter(options: TokenBucketOptions): RateLimit
 
   function pruneAt(currentNow: number): number {
     let removed = 0;
+    const capTol = allowanceTolerance(capacity);
     for (const [key, state] of buckets) {
-      if (getAvailable(state, currentNow) + EPSILON >= capacity) {
+      if (getAvailable(state, currentNow) + capTol >= capacity) {
         buckets.delete(key);
         removed += 1;
       }
@@ -342,12 +366,12 @@ export function createTokenBucketLimiter(options: TokenBucketOptions): RateLimit
     consume(key: string, cost = 1): RateLimitDecision {
       assertValidKey(key);
       assertValidCost(cost, capacity);
-      const currentNow = now();
+      const currentNow = readNow(now);
 
       const existing = buckets.get(key);
       const available = getAvailable(existing, currentNow);
 
-      if (available + EPSILON >= cost) {
+      if (available + allowanceTolerance(cost) >= cost) {
         if (!existing) {
           evictIfNeeded(currentNow);
         }
@@ -356,37 +380,40 @@ export function createTokenBucketLimiter(options: TokenBucketOptions): RateLimit
         buckets.delete(key);
         buckets.set(key, { tokens: nextTokens, lastRefillAt: nextRefillAt });
 
-        const remaining = Math.floor(Math.max(0, nextTokens + EPSILON));
+        const remaining = Math.floor(Math.max(0, nextTokens + allowanceTolerance(capacity)));
         const resetAt = Math.ceil(nextRefillAt + msToFull(nextTokens) - CEIL_EPSILON);
         return buildDecision(true, capacity, remaining, resetAt, 0);
       }
 
-      const remaining = Math.floor(Math.max(0, available + EPSILON));
+      const remaining = Math.floor(Math.max(0, available + allowanceTolerance(capacity)));
       const deficit = Math.max(0, cost - available);
-      const retryAfterMs = (deficit * refillIntervalMs) / refillTokens;
       const anchorNow = existing ? Math.max(existing.lastRefillAt, currentNow) : currentNow;
+      const retryAfterMs = (anchorNow - currentNow) + (deficit * refillIntervalMs) / refillTokens;
       const resetAt = Math.ceil(anchorNow + msToFull(available) - CEIL_EPSILON);
       return buildDecision(false, capacity, remaining, resetAt, retryAfterMs);
     },
 
-    peek(key: string): RateLimitDecision {
+    peek(key: string, cost?: number): RateLimitDecision {
       assertValidKey(key);
-      const currentNow = now();
+      if (cost !== undefined) {
+        assertValidCost(cost, capacity);
+      }
+      const targetCost = cost ?? Math.min(1, capacity);
+      const currentNow = readNow(now);
       const existing = buckets.get(key);
       const available = getAvailable(existing, currentNow);
 
-      if (existing && available + EPSILON >= capacity) {
+      if (existing && available + allowanceTolerance(capacity) >= capacity) {
         buckets.delete(key);
       }
 
-      const unitCost = Math.min(1, capacity);
-      const allowed = available + EPSILON >= unitCost;
-      const remaining = Math.floor(Math.max(0, available + EPSILON));
+      const allowed = available + allowanceTolerance(targetCost) >= targetCost;
+      const remaining = Math.floor(Math.max(0, available + allowanceTolerance(capacity)));
       const anchorNow = existing ? Math.max(existing.lastRefillAt, currentNow) : currentNow;
       const resetAt = Math.ceil(anchorNow + msToFull(available) - CEIL_EPSILON);
       const retryAfterMs = allowed
         ? 0
-        : (Math.max(0, unitCost - available) * refillIntervalMs) / refillTokens;
+        : (anchorNow - currentNow) + (Math.max(0, targetCost - available) * refillIntervalMs) / refillTokens;
       return buildDecision(allowed, capacity, remaining, resetAt, retryAfterMs);
     },
 
@@ -400,7 +427,7 @@ export function createTokenBucketLimiter(options: TokenBucketOptions): RateLimit
     },
 
     prune(): number {
-      return pruneAt(now());
+      return pruneAt(readNow(now));
     },
 
     get size(): number {

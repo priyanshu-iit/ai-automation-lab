@@ -377,6 +377,153 @@ describe("002-rate-limiter", () => {
       assert.throws(() => limiter.consume(""), TypeError);
       assert.throws(() => limiter.consume("k", -1), RangeError);
       assert.throws(() => limiter.consume("k", 6), RangeError);
+      assert.throws(() => limiter.peek("k", 0), RangeError);
+      assert.throws(() => limiter.peek("k", 6), RangeError);
+    });
+  });
+
+  describe("edge cases & numerical invariants", () => {
+    it("prevents tiny cost (<= 1e-12) bypass when quota is exhausted", () => {
+      const clock = createFakeClock(0);
+      const sw = createSlidingWindowLimiter({ limit: 1, windowMs: 1_000, now: clock.now });
+      assert.equal(sw.consume("k", 1).allowed, true);
+      assert.equal(sw.consume("k", 1e-13).allowed, false);
+
+      const tb = createTokenBucketLimiter({
+        capacity: 1,
+        refillTokens: 1,
+        refillIntervalMs: 1_000,
+        now: clock.now,
+      });
+      assert.equal(tb.consume("k", 1).allowed, true);
+      for (let i = 0; i < 5; i++) {
+        assert.equal(tb.consume("k", 1e-13).allowed, false);
+      }
+    });
+
+    it("does not wipe small-capacity (< 1e-12) token buckets during peek or prune", () => {
+      const clock = createFakeClock(0);
+      const tb = createTokenBucketLimiter({
+        capacity: 1e-13,
+        refillTokens: 1e-13,
+        refillIntervalMs: 60_000,
+        now: clock.now,
+      });
+
+      assert.equal(tb.consume("k", 1e-13).allowed, true);
+      assert.equal(tb.size, 1);
+      assert.equal(tb.peek("k").allowed, false);
+      assert.equal(tb.prune(), 0);
+      assert.equal(tb.size, 1);
+      assert.equal(tb.consume("k", 1e-13).allowed, false);
+    });
+
+    it("handles limit < 1 in peek consistently across fresh, expired, and active buckets", () => {
+      const clock = createFakeClock(1_000);
+      const sw = createSlidingWindowLimiter({ limit: 0.5, windowMs: 1_000, now: clock.now });
+
+      const fresh = sw.peek("fresh");
+      assert.equal(fresh.allowed, true);
+      assert.equal(fresh.retryAfterMs, 0);
+      assert.equal(fresh.retryAfterSeconds, 0);
+      assert.equal(fresh.headers["Retry-After"], undefined);
+
+      assert.equal(sw.consume("used", 0.2).allowed, true);
+      assert.equal(sw.peek("used").allowed, false); // default unit cost min(1, 0.5) = 0.5
+      assert.equal(sw.peek("used", 0.3).allowed, true);
+
+      clock.advance(1_000);
+      const expired = sw.peek("used");
+      assert.equal(expired.allowed, true);
+      assert.equal(expired.retryAfterMs, 0);
+      assert.equal(expired.headers["Retry-After"], undefined);
+
+      const tb = createTokenBucketLimiter({
+        capacity: 0.5,
+        refillTokens: 0.5,
+        refillIntervalMs: 1_000,
+        now: clock.now,
+      });
+      assert.equal(tb.peek("fresh").allowed, true);
+      assert.equal(tb.consume("k", 0.3).allowed, true);
+      assert.equal(tb.peek("k", 0.2).allowed, true);
+      assert.equal(tb.peek("k", 0.3).allowed, false);
+    });
+
+    it("keeps peek and consume resetAt consistent on fractional timestamps", () => {
+      const clock = createFakeClock(1_000.0000000000002);
+      const sw = createSlidingWindowLimiter({ limit: 2, windowMs: 1_000, now: clock.now });
+      const c = sw.consume("frac");
+      const p = sw.peek("frac");
+      assert.equal(p.resetAt, c.resetAt);
+    });
+
+    it("never returns retryAfterMs === 0 when blocked and accounts for clock skew in retryAfterMs", () => {
+      const clock = createFakeClock(1_000);
+      const fastTb = createTokenBucketLimiter({
+        capacity: 1,
+        refillTokens: 1e12,
+        refillIntervalMs: 1,
+        now: clock.now,
+      });
+      assert.equal(fastTb.consume("fast", 1).allowed, true);
+      const blockedFast = fastTb.consume("fast", 1);
+      assert.equal(blockedFast.allowed, false);
+      assert.ok(blockedFast.retryAfterMs >= 1);
+      assert.ok(blockedFast.retryAfterSeconds >= 1);
+
+      const skewTb = createTokenBucketLimiter({
+        capacity: 2,
+        refillTokens: 1,
+        refillIntervalMs: 1_000,
+        now: clock.now,
+      });
+      assert.equal(skewTb.consume("skew", 2).allowed, true);
+      clock.advance(-200); // now = 800, lastRefillAt = 1000
+      const blockedSkew = skewTb.consume("skew", 1);
+      assert.equal(blockedSkew.allowed, false);
+      assert.equal(blockedSkew.retryAfterMs, 1_200);
+      clock.advance(blockedSkew.retryAfterMs); // now = 2000
+      assert.equal(skewTb.consume("skew", 1).allowed, true);
+    });
+
+    it("computes accurate sliding-window retryAfterMs for small limits and prevents compaction drift", () => {
+      const clock = createFakeClock(0);
+      const smallSw = createSlidingWindowLimiter({ limit: 1e-13, windowMs: 1_000, now: clock.now });
+      assert.equal(smallSw.consume("s", 5e-14).allowed, true);
+      clock.advance(500);
+      assert.equal(smallSw.consume("s", 5e-14).allowed, true);
+      clock.advance(100); // t=600
+      const blocked = smallSw.consume("s", 1e-13);
+      assert.equal(blocked.allowed, false);
+      assert.equal(blocked.retryAfterMs, 900); // must wait until both t=0 and t=500 expire (t=1500)
+
+      // Long-running fractional stream across many log compactions
+      let t = 0;
+      const driftSw = createSlidingWindowLimiter({ limit: 1, windowMs: 1_000, now: () => t });
+      for (let i = 0; i < 10_000; i++) {
+        assert.equal(driftSw.consume("stream", 0.1).allowed, true);
+        t += 100;
+      }
+      // Rewind to same timestamp as 10,000th request: 10 active entries of 0.1 = 1.0 used
+      t -= 100;
+      assert.equal(driftSw.consume("stream", 1e-11).allowed, false);
+    });
+
+    it("rejects non-finite clock values", () => {
+      const badSw = createSlidingWindowLimiter({ limit: 1, windowMs: 1_000, now: () => Number.NaN });
+      assert.throws(() => badSw.consume("k"), RangeError);
+      assert.throws(() => badSw.peek("k"), RangeError);
+      assert.throws(() => badSw.prune(), RangeError);
+
+      const badTb = createTokenBucketLimiter({
+        capacity: 1,
+        refillTokens: 1,
+        now: () => Number.POSITIVE_INFINITY,
+      });
+      assert.throws(() => badTb.consume("k"), RangeError);
+      assert.throws(() => badTb.peek("k"), RangeError);
+      assert.throws(() => badTb.prune(), RangeError);
     });
   });
 });
