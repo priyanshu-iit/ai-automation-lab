@@ -1,5 +1,7 @@
 # ai-automation-lab
 
+[![CI](https://github.com/priyanshu-iit/ai-automation-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/priyanshu-iit/ai-automation-lab/actions/workflows/ci.yml)
+
 Daily open-source micro-tools, AI workflow utilities, and SaaS building blocks engineered & tested by **Priyanshu Gupta** (IIT Patna · [eligora.org](https://eligora.org)).
 
 Every module in this repository is built to be **zero-bloat, production-clean, and covered by automated tests** before merging to `main`.
