@@ -1,0 +1,30 @@
+# ai-automation-lab
+
+Daily open-source micro-tools, AI workflow utilities, and SaaS building blocks engineered & tested by **Priyanshu Gupta** (IIT Patna · [eligora.org](https://eligora.org)).
+
+Every module in this repository is built to be **zero-bloat, production-clean, and covered by automated tests** before merging to `main`.
+
+---
+
+## Catalog
+
+| # | Module | Stack | Description | Path |
+|---|---|---|---|---|
+| 001 | Webhook HMAC Verifier | TypeScript (Web Crypto) | Constant-time HMAC-SHA256 webhook signer & verifier for n8n/GitHub/WhatsApp payloads | [`tools/ts/001-webhook-hmac-verifier`](./tools/ts/001-webhook-hmac-verifier) |
+
+---
+
+## Structure
+
+* `tools/ts/` — Zero-dependency TypeScript utilities (Node 22+ / Edge / Workers compatible)
+* `tools/python/` — Python automation & data-cleaning utilities
+* `workflows/n8n/` — Documented n8n AI workflow templates
+* `DAILY_PLAYBOOK.md` — Rules & backlog for daily Antigravity builds
+* `scripts/verify_and_push.ps1` — Runs test suites, commits, and pushes cleanly
+
+## Run All Tests
+
+```bash
+npm test
+python -m unittest discover -s tools/python -p "test_*.py"
+```

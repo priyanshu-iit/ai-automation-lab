@@ -1,0 +1,15 @@
+{
+  "name": "ai-automation-lab",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "Daily tested micro-tools, AI workflow utilities, and SaaS building blocks by Priyanshu Gupta (IIT Patna).",
+  "scripts": {
+    "test": "node --test tools/ts/*/*.test.ts"
+  },
+  "author": "Priyanshu Gupta <priyanshu@eligora.org>",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
