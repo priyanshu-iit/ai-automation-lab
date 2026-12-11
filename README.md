@@ -14,6 +14,7 @@ Every module in this repository is built to be **zero-bloat, production-clean, a
 |---|---|---|---|---|
 | 001 | Webhook HMAC Verifier | TypeScript (Web Crypto) | Constant-time HMAC-SHA256 webhook signer & verifier for n8n/GitHub/WhatsApp payloads | [`tools/ts/001-webhook-hmac-verifier`](./tools/ts/001-webhook-hmac-verifier) |
 | 002 | Rate Limiter | TypeScript (Zero-Dep) | Sliding-window log & token-bucket rate limiters with `Retry-After` and `X-RateLimit-*` headers | [`tools/ts/002-rate-limiter`](./tools/ts/002-rate-limiter) |
+| 003 | CSV Lead Deduper | Python (Stdlib) | Email canonicalization, disposable/role filtering, smart field merge & MX pre-flight CLI | [`tools/python/003_csv_lead_deduper`](./tools/python/003_csv_lead_deduper) |
 
 ---
 
