@@ -20,7 +20,7 @@ This repository is designed to be opened in **Antigravity** (or executed via an 
 - [x] `002-rate-limiter` (TS) — Sliding-window + token-bucket limiter with `Retry-After` headers
 - [x] `003_csv_lead_deduper` (Python) — Email/domain normalization, disposable-domain filter & deduplication CLI
 - [x] `004-llm-retry-backoff` (TS) — Exponential backoff + full jitter wrapper for `429`/`5xx` LLM calls
-- [ ] `005-whatsapp-webhook-parser` (TS) — Inbound Meta WhatsApp Cloud API message & status normalizer
+- [x] `005-whatsapp-webhook-parser` (TS) — Inbound Meta WhatsApp Cloud API message & status normalizer
 - [ ] `006-invoice-reminder-n8n` (n8n) — Scheduled overdue-invoice reminder workflow JSON with escalation tiers
 
 ### Week 2 (Dec 14–20): Structured LLM Outputs, Streaming & Cost Control
