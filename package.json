@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Daily tested micro-tools, AI workflow utilities, and SaaS building blocks by Priyanshu Gupta (IIT Patna).",
   "scripts": {
-    "test": "node --test tools/ts/*/*.test.ts"
+    "test": "node --test tools/ts/*/*.test.ts workflows/n8n/*/*.test.mjs"
   },
   "author": "Priyanshu Gupta <priyanshu@eligora.org>",
   "license": "MIT",

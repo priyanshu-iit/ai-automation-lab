@@ -17,6 +17,7 @@ Every module in this repository is built to be **zero-bloat, production-clean, a
 | 003 | CSV Lead Deduper | Python (Stdlib) | Email canonicalization, disposable/role filtering, smart field merge & MX pre-flight CLI | [`tools/python/003_csv_lead_deduper`](./tools/python/003_csv_lead_deduper) |
 | 004 | LLM Retry Backoff | TypeScript (Zero-Dep) | Exponential backoff + jitter, `Retry-After` parser & `AbortSignal` wrapper for `429`/`5xx` LLM calls | [`tools/ts/004-llm-retry-backoff`](./tools/ts/004-llm-retry-backoff) |
 | 005 | WhatsApp Webhook Parser | TypeScript (Zero-Dep) | Meta WhatsApp Cloud API challenge verifier & typed message/status/error normalizer | [`tools/ts/005-whatsapp-webhook-parser`](./tools/ts/005-whatsapp-webhook-parser) |
+| 006 | Invoice Reminder Escalation | n8n Workflow | Scheduled/webhook overdue-invoice workflow with 4 escalation tiers, Email/WhatsApp/Slack & tests | [`workflows/n8n/006-invoice-reminder-n8n`](./workflows/n8n/006-invoice-reminder-n8n) |
 
 ---
 

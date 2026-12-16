@@ -1,0 +1,515 @@
+{
+  "name": "006 - Overdue Invoice Reminder & Escalation Tiers",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "node-schedule-trigger",
+      "name": "Daily 09:00 Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        180,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "invoice-reminder-run",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook-trigger",
+      "name": "On-Demand Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        440
+      ],
+      "webhookId": "invoice-reminder-run-v1"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.INVOICE_API_URL }}/invoices?status=unpaid,overdue",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.INVOICE_API_TOKEN }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "node-fetch-invoices",
+      "name": "Fetch Unpaid Invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const MS_PER_DAY = 86400000;\nconst rawInput = $input.all().map((item) => item.json);\nconst invoices = rawInput.flatMap((entry) => {\n  if (Array.isArray(entry.invoices)) return entry.invoices;\n  if (Array.isArray(entry.data)) return entry.data;\n  if (Array.isArray(entry)) return entry;\n  return [entry];\n});\n\nconst now = new Date();\nconst todayUtcMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());\nconst results = [];\n\nfor (const inv of invoices) {\n  if (!inv || !inv.id || !inv.dueDate) continue;\n  const status = String(inv.status || '').toLowerCase();\n  if (status === 'paid' || status === 'void' || status === 'cancelled') continue;\n\n  const parsedDue = new Date(inv.dueDate);\n  if (Number.isNaN(parsedDue.getTime())) continue;\n  const dueUtcMs = Date.UTC(parsedDue.getUTCFullYear(), parsedDue.getUTCMonth(), parsedDue.getUTCDate());\n  const daysOverdue = Math.floor((todayUtcMs - dueUtcMs) / MS_PER_DAY);\n  if (daysOverdue < 1) continue;\n\n  let tier = 'tier_1_gentle';\n  let tierRank = 1;\n  if (daysOverdue >= 30) {\n    tier = 'tier_4_collections';\n    tierRank = 4;\n  } else if (daysOverdue >= 15) {\n    tier = 'tier_3_urgent';\n    tierRank = 3;\n  } else if (daysOverdue >= 7) {\n    tier = 'tier_2_followup';\n    tierRank = 2;\n  }\n\n  const previousRank = Number(inv.lastReminderRank || 0);\n  if (previousRank >= tierRank) {\n    continue; // Idempotency guard: already sent reminder for this escalation tier\n  }\n\n  const invoiceNo = inv.invoiceNumber || inv.id;\n  const customerName = inv.customerName || 'Customer';\n  const currency = inv.currency || 'USD';\n  const amount = inv.amount ?? 0;\n  const paymentUrl = inv.paymentUrl || '';\n\n  const subjectByTier = {\n    tier_1_gentle: `Friendly reminder: Invoice ${invoiceNo} is ${daysOverdue}d past due`,\n    tier_2_followup: `Follow-up: Invoice ${invoiceNo} (${currency} ${amount}) overdue by ${daysOverdue} days`,\n    tier_3_urgent: `Action required: Invoice ${invoiceNo} overdue by ${daysOverdue} days`,\n    tier_4_collections: `Final notice: Invoice ${invoiceNo} (${daysOverdue} days overdue)`,\n  };\n\n  const emailBody = [\n    `Hi ${customerName},`,\n    '',\n    `This is a reminder regarding invoice ${invoiceNo} for ${currency} ${amount}, which is ${daysOverdue} day(s) past due (due date: ${inv.dueDate}).`,\n    paymentUrl ? `You can settle this invoice securely here: ${paymentUrl}` : 'Please reply to this email once payment has been initiated.',\n    '',\n    'If you have already paid, please disregard this message.',\n  ].join('\\n');\n\n  results.push({\n    json: {\n      invoiceId: String(inv.id),\n      invoiceNumber: String(invoiceNo),\n      customerName,\n      customerEmail: inv.customerEmail || '',\n      customerPhone: inv.customerPhone || '',\n      amount,\n      currency,\n      dueDate: inv.dueDate,\n      daysOverdue,\n      tier,\n      tierRank,\n      sendWhatsApp: tierRank >= 2 && Boolean(inv.customerPhone),\n      escalateSlack: tierRank >= 3,\n      emailSubject: subjectByTier[tier],\n      emailBody,\n      whatsappText: `Hi ${customerName}, reminder for invoice ${invoiceNo} (${currency} ${amount}, ${daysOverdue}d overdue).${paymentUrl ? ' Pay: ' + paymentUrl : ''}`,\n      slackText: `[${tier.toUpperCase()}] Invoice ${invoiceNo} for ${customerName} (${currency} ${amount}) is ${daysOverdue} days overdue.`,\n      remindedAt: now.toISOString(),\n    },\n  });\n}\n\nreturn results;"
+      },
+      "id": "node-classify-escalation",
+      "name": "Filter & Classify Escalation Tier",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.tier }}",
+                    "rightValue": "tier_1_gentle",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Tier 1 Gentle"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.tier }}",
+                    "rightValue": "tier_2_followup",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Tier 2 Follow-up"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.tierRank }}",
+                    "rightValue": 3,
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Tier 3-4 Urgent & Final"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-route-tier",
+      "name": "Route by Escalation Tier",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        920,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.EMAIL_WEBHOOK_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.EMAIL_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ from: $env.BILLING_FROM_EMAIL, to: $json.customerEmail, subject: $json.emailSubject, text: $json.emailBody }) }}",
+        "options": {}
+      },
+      "id": "node-send-email",
+      "name": "Send Reminder Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.sendWhatsApp }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-whatsapp",
+      "name": "Should Send WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1180,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v21.0/{{ $env.WHATSAPP_PHONE_NUMBER_ID }}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.WHATSAPP_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ messaging_product: 'whatsapp', to: $json.customerPhone, type: 'text', text: { body: $json.whatsappText } }) }}",
+        "options": {}
+      },
+      "id": "node-send-whatsapp",
+      "name": "Send WhatsApp Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.escalateSlack }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-slack",
+      "name": "Should Escalate to Slack?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1180,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.slackText }) }}",
+        "options": {}
+      },
+      "id": "node-notify-slack",
+      "name": "Escalate to Finance Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.INVOICE_API_URL }}/invoices/{{ $('Filter & Classify Escalation Tier').item.json.invoiceId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.INVOICE_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ lastReminderTier: $('Filter & Classify Escalation Tier').item.json.tier, lastReminderRank: $('Filter & Classify Escalation Tier').item.json.tierRank, lastRemindedAt: $('Filter & Classify Escalation Tier').item.json.remindedAt }) }}",
+        "options": {}
+      },
+      "id": "node-mark-reminded",
+      "name": "Persist Reminder Tier State",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1660,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, processed: $items('Filter & Classify Escalation Tier').length }) }}",
+        "options": {}
+      },
+      "id": "node-respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1880,
+        340
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 09:00 Schedule": {
+      "main": [
+        [
+          {
+            "node": "Fetch Unpaid Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On-Demand Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Unpaid Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Unpaid Invoices": {
+      "main": [
+        [
+          {
+            "node": "Filter & Classify Escalation Tier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter & Classify Escalation Tier": {
+      "main": [
+        [
+          {
+            "node": "Route by Escalation Tier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Escalation Tier": {
+      "main": [
+        [
+          {
+            "node": "Send Reminder Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Reminder Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Should Send WhatsApp?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Reminder Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Should Send WhatsApp?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Should Escalate to Slack?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reminder Email": {
+      "main": [
+        [
+          {
+            "node": "Persist Reminder Tier State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Send WhatsApp?": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Should Escalate to Slack?": {
+      "main": [
+        [
+          {
+            "node": "Escalate to Finance Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Persist Reminder Tier State": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "billing"
+    },
+    {
+      "name": "automation"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
